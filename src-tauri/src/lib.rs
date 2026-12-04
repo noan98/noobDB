@@ -1918,6 +1918,9 @@ pub fn run() {
         .init();
 
     tracing::info!(version = env!("CARGO_PKG_VERSION"), "noobDB starting");
+    // パニックを noobdb.log に残す。配布ビルドでは標準エラーが見えず、異常終了の原因が
+    // 何も残らなかった (接続後にウィンドウが消える不具合の調査)。
+    logs::install_panic_hook();
 
     // ローカル横断クエリ (#740) の一時 DB は前回起動のセッション寿命に紐づくため、
     // 新しいプロセスの起動時点で前回分は必ず無効 — 異常終了で残った分をここで掃除する。

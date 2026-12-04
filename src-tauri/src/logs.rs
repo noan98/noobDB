@@ -216,9 +216,99 @@ pub fn path() -> Option<String> {
         .map(|s| s.current_path().to_string_lossy().into_owned())
 }
 
+/// パニックメッセージとバックトレースを `noobdb.log` へ残すときの上限 (文字数)。
+/// 巨大なペイロードでログ予算を食い潰さないよう切り詰める。
+const PANIC_MESSAGE_MAX_CHARS: usize = 500;
+const PANIC_BACKTRACE_MAX_CHARS: usize = 8_000;
+
+/// 文字境界で `max` 文字に切り詰め、切ったときは末尾に `…` を付ける。
+fn truncate_chars(s: &str, max: usize) -> String {
+    if s.chars().count() <= max {
+        return s.to_string();
+    }
+    let mut out: String = s.chars().take(max).collect();
+    out.push('…');
+    out
+}
+
+/// パニックのペイロード (`panic!` の引数) を文字列にする。`&str` / `String` 以外は不明扱い。
+fn panic_payload_text(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "<non-string panic payload>".to_string()
+    }
+}
+
+/// パニックをログ 1 行分の文言にする (純関数。テスト用に分けている)。
+fn format_panic(thread: &str, location: Option<String>, message: &str) -> String {
+    format!(
+        "panic in thread '{thread}' at {}: {}",
+        location.as_deref().unwrap_or("<unknown location>"),
+        truncate_chars(message, PANIC_MESSAGE_MAX_CHARS)
+    )
+}
+
+/// パニックを `noobdb.log` に記録するフックを入れる (既存のフックは後ろで呼ぶ)。
+///
+/// 配布ビルドには端末が無く、パニックは標準エラーに出るだけで消えていた。メインスレッドの
+/// FFI 境界でのパニックはプロセスごと abort するので、ログに何も残らないまま「ウィンドウが
+/// 消える」ことになる。原因を追えるよう、場所・スレッド名・メッセージ・バックトレースを
+/// 書いてから既存のフックへ渡す。ログへの書き込みは `File` への直接書き込み (バッファ無し) なので、
+/// 直後に abort してもディスクに残る。メッセージは秘密を含みうる値の Display を避けるため
+/// 上限で切り詰める (バックトレースは関数名とファイル位置だけ)。
+pub fn install_panic_hook() {
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread_name = thread.name().unwrap_or("<unnamed>");
+        let location = info
+            .location()
+            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()));
+        let line = format_panic(thread_name, location, &panic_payload_text(info.payload()));
+        let backtrace = std::backtrace::Backtrace::force_capture().to_string();
+        tracing::error!(
+            backtrace = %truncate_chars(&backtrace, PANIC_BACKTRACE_MAX_CHARS),
+            "{line}"
+        );
+        previous(info);
+    }));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_panic_includes_thread_location_and_message() {
+        let line = format_panic("main", Some("src/a.rs:1:2".into()), "boom");
+        assert_eq!(line, "panic in thread 'main' at src/a.rs:1:2: boom");
+        let line = format_panic("w", None, "x");
+        assert!(line.contains("<unknown location>"));
+    }
+
+    #[test]
+    fn format_panic_truncates_long_messages_on_char_boundary() {
+        let long = "あ".repeat(PANIC_MESSAGE_MAX_CHARS + 10);
+        let line = format_panic("t", None, &long);
+        assert!(line.ends_with('…'));
+        assert_eq!(
+            line.chars().filter(|c| *c == 'あ').count(),
+            PANIC_MESSAGE_MAX_CHARS
+        );
+    }
+
+    #[test]
+    fn panic_payload_text_handles_str_string_and_other() {
+        let a: Box<dyn std::any::Any + Send> = Box::new("s");
+        let b: Box<dyn std::any::Any + Send> = Box::new(String::from("t"));
+        let c: Box<dyn std::any::Any + Send> = Box::new(1u8);
+        assert_eq!(panic_payload_text(a.as_ref()), "s");
+        assert_eq!(panic_payload_text(b.as_ref()), "t");
+        assert_eq!(panic_payload_text(c.as_ref()), "<non-string panic payload>");
+    }
 
     fn scratch_dir(tag: &str) -> PathBuf {
         let mut p = std::env::temp_dir();
