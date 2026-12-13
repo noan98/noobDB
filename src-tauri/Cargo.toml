@@ -174,7 +174,7 @@ chrono-tz = { version = "0.10", default-features = false, features = ["std"] }
 keyring = { version = "3", features = ["windows-native"] }
 # SSM ポートフォワードの子プロセスをツリーごと終了させる Job Object 用 (#1683)。
 # Cargo.lock に既にある 0.61 系を明示依存にしただけ。
-windows-sys = { version = "0.61", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_IO",
