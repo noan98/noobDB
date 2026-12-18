@@ -157,7 +157,7 @@ jobs:
       # 同じ PR の 2 回目以降の push から効く。
       - name: Cache cargo
         if: steps.list.outputs.count != '0'
-        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
+        uses: Swatinem/rust-cache@df37377b3192c40600c03a34012e0a8131f55926 # v2
         with:
           workspaces: "./src-tauri -> target"
           key: mutants
